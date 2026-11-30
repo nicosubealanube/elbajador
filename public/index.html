@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0f1115" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta name="apple-mobile-web-app-title" content="El Bajador" />
+    <title>El Bajador</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%233b82f6'/%3E%3Cpath d='M32 16v22m0 0l-10-10m10 10l10-10M18 46h28' stroke='%23fff' stroke-width='5' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main class="card">
+      <h1>El Bajador</h1>
+      <p class="subtitle">YouTube · X / Twitter · Instagram · TikTok</p>
+
+      <div class="input-wrap">
+        <input
+          id="url-input"
+          type="url"
+          inputmode="url"
+          enterkeyhint="done"
+          placeholder="Pegá el link acá..."
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+        <button
+          id="paste-btn"
+          class="input-action paste-btn"
+          type="button"
+          hidden
+        >
+          Pegar
+        </button>
+        <button
+          id="clear-btn"
+          class="input-action clear-btn"
+          type="button"
+          aria-label="Limpiar link"
+          hidden
+        >
+          ×
+        </button>
+      </div>
+
+      <div class="actions">
+        <button id="btn-video" class="btn btn-video" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 5v14l11-7z" />
+          </svg>
+          <span class="btn-label">Descargar video</span>
+          <small class="btn-badge">MP4</small>
+        </button>
+
+        <button id="btn-audio" class="btn btn-audio" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v10.55A4 4 0 1 0 14 17V7h4V3h-6z" />
+          </svg>
+          <span class="btn-label">Descargar música</span>
+          <small class="btn-badge">MP3</small>
+        </button>
+      </div>
+
+      <div id="status" class="status" role="status" aria-live="polite" hidden>
+        <span id="spinner" class="spinner" hidden></span>
+        <div class="status-content">
+          <span id="status-text"></span>
+          <a id="download-link" class="download-link" hidden>
+            Guardar archivo
+          </a>
+        </div>
+      </div>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

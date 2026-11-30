@@ -1,0 +1,9 @@
+{
+  "name": "downloader",
+  "version": "1.0.0",
+  "description": "Downloader simple de video (MP4) y música (MP3) para YouTube, Twitter/X, Instagram y TikTok",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
