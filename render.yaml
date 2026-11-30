@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: elbajador
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: MAX_CONCURRENT
+        value: "2"
+      - key: MAX_FILESIZE
+        value: "200M"

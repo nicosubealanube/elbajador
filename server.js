@@ -9,7 +9,17 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || "0.0.0.0";
 const PUBLIC_DIR = path.join(__dirname, "public");
 
-// Ensure Homebrew paths are available even if launched outside an interactive shell
+const MAX_CONCURRENT = Math.max(1, Number(process.env.MAX_CONCURRENT) || 3);
+const MAX_FILESIZE = process.env.MAX_FILESIZE || "250M";
+const DOWNLOAD_TIMEOUT_MS = Number(process.env.DOWNLOAD_TIMEOUT_MS) || 3 * 60 * 1000;
+const FILE_TTL_MS = 5 * 60 * 1000;
+
+// Simple per-IP rate limit: max 12 downloads per 5 minutes
+const RATE_WINDOW_MS = 5 * 60 * 1000;
+const RATE_MAX_REQUESTS = Number(process.env.RATE_MAX_REQUESTS) || 12;
+const ipHits = new Map();
+
+// Ensure Homebrew / local bin paths are available
 const EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin"];
 const ENV_PATH = [
   ...EXTRA_PATHS,
@@ -31,9 +41,52 @@ const ALLOWED_DOMAINS = [
   "tiktok.com",
 ];
 
+// Optional Netscape cookies file from YTDLP_COOKIES_BASE64 env var
+let cookiesFilePath = null;
+if (process.env.YTDLP_COOKIES_BASE64) {
+  try {
+    const decoded = Buffer.from(process.env.YTDLP_COOKIES_BASE64, "base64").toString("utf8");
+    const target = path.join(os.tmpdir(), `elbajador-cookies-${process.pid}.txt`);
+    fs.writeFileSync(target, decoded, { mode: 0o600 });
+    cookiesFilePath = target;
+  } catch (err) {
+    console.error("No se pudo leer YTDLP_COOKIES_BASE64:", err.message);
+  }
+}
+
 // Active prepared files kept alive for TTL so mobile browsers (HEAD/Range/retries) never 404
 const readyFiles = new Map();
-const FILE_TTL_MS = 5 * 60 * 1000;
+let activeDownloads = 0;
+
+function getClientIp(req) {
+  const fwd = req.headers["x-forwarded-for"];
+  if (typeof fwd === "string" && fwd.trim()) {
+    return fwd.split(",")[0].trim();
+  }
+  return req.socket.remoteAddress || "unknown";
+}
+
+function checkRateLimit(ip) {
+  const now = Date.now();
+  const timestamps = (ipHits.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (timestamps.length >= RATE_MAX_REQUESTS) {
+    ipHits.set(ip, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  ipHits.set(ip, timestamps);
+  return true;
+}
+
+// Periodic cleanup of old rate-limit buckets
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, timestamps] of ipHits.entries()) {
+    const fresh = timestamps.filter((t) => now - t < RATE_WINDOW_MS);
+    if (fresh.length === 0) ipHits.delete(ip);
+    else ipHits.set(ip, fresh);
+  }
+}, RATE_WINDOW_MS).unref();
 
 function isAllowedUrl(rawUrl) {
   if (typeof rawUrl !== "string") return { ok: false, error: "Pegá un link válido." };
@@ -119,6 +172,9 @@ function cleanupAllTempDirs() {
     cleanupTempDir(entry.tmpDir);
     readyFiles.delete(id);
   }
+  if (cookiesFilePath) {
+    fs.rm(cookiesFilePath, { force: true }, () => {});
+  }
 }
 
 function sanitizeDownloadFilename(name, ext) {
@@ -153,9 +209,19 @@ function runDownload({ url, type }) {
       "--no-playlist",
       "--no-warnings",
       "--no-progress",
+      "--js-runtimes",
+      "node",
+      "--match-filters",
+      "!is_live",
+      "--max-filesize",
+      MAX_FILESIZE,
       "-o",
       outputTemplate,
     ];
+
+    if (cookiesFilePath) {
+      args.push("--cookies", cookiesFilePath);
+    }
 
     if (type === "audio") {
       args.push("-x", "--audio-format", "mp3", "--audio-quality", "0");
@@ -178,6 +244,12 @@ function runDownload({ url, type }) {
 
     let stderr = "";
     let stdout = "";
+    let timedOut = false;
+
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, DOWNLOAD_TIMEOUT_MS);
 
     child.stdout.on("data", (d) => {
       stdout += d.toString();
@@ -188,11 +260,12 @@ function runDownload({ url, type }) {
     });
 
     child.on("error", (err) => {
+      clearTimeout(killTimer);
       cleanupTempDir(tmpDir);
       if (err.code === "ENOENT") {
         reject(
           new Error(
-            "No se encontró yt-dlp instalado. Instalalo con: brew install yt-dlp ffmpeg"
+            "No se encontró yt-dlp instalado en el servidor."
           )
         );
       } else {
@@ -201,6 +274,16 @@ function runDownload({ url, type }) {
     });
 
     child.on("close", (code) => {
+      clearTimeout(killTimer);
+
+      if (timedOut) {
+        cleanupTempDir(tmpDir);
+        reject(new Error("La descarga tardó demasiado y fue cancelada."));
+        return;
+      }
+
+      const combinedOutput = `${stdout}\n${stderr}`;
+
       if (code !== 0) {
         cleanupTempDir(tmpDir);
         const detail = (stderr || stdout).trim().split("\n").slice(-2).join(" ");
@@ -226,6 +309,18 @@ function runDownload({ url, type }) {
 
       if (!target) {
         cleanupTempDir(tmpDir);
+        if (/does not pass filter.*is_live/i.test(combinedOutput)) {
+          reject(new Error("No se pueden descargar transmisiones en vivo."));
+          return;
+        }
+        if (/larger than max-filesize/i.test(combinedOutput)) {
+          reject(
+            new Error(
+              `El archivo supera el límite permitido (${MAX_FILESIZE}).`
+            )
+          );
+          return;
+        }
         reject(new Error("No se encontró ningún archivo descargado."));
         return;
       }
@@ -241,8 +336,8 @@ function runDownload({ url, type }) {
 
 function friendlyYtDlpError(raw) {
   const lower = (raw || "").toLowerCase();
-  if (lower.includes("private") || lower.includes("login") || lower.includes("sign in")) {
-    return "Este contenido es privado o requiere iniciar sesión en la plataforma.";
+  if (lower.includes("private") || lower.includes("login") || lower.includes("sign in") || lower.includes("confirm you’re not a bot") || lower.includes("confirm you're not a bot")) {
+    return "Este contenido es privado o la plataforma pidió iniciar sesión.";
   }
   if (lower.includes("unavailable") || lower.includes("not found") || lower.includes("404")) {
     return "El video no está disponible o el link no existe.";
@@ -250,8 +345,11 @@ function friendlyYtDlpError(raw) {
   if (lower.includes("no video could be found") || lower.includes("no video formats found")) {
     return "No se encontró ningún video en ese link.";
   }
+  if (lower.includes("larger than max-filesize")) {
+    return `El archivo supera el límite permitido (${MAX_FILESIZE}).`;
+  }
   if (lower.includes("ffmpeg")) {
-    return "Falta ffmpeg para convertir el archivo. Instalalo con: brew install ffmpeg";
+    return "Falta ffmpeg en el servidor para convertir el archivo.";
   }
   if (raw) {
     return `No se pudo descargar: ${raw.replace(/^ERROR:\s*/i, "")}`;
@@ -377,17 +475,38 @@ const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url, `http://${req.headers.host || `127.0.0.1:${PORT}`}`);
   const pathname = parsedUrl.pathname;
 
-  // Health / dependency status
+  // Fast healthcheck for Render / Railway / Fly.io
+  if ((req.method === "GET" || req.method === "HEAD") && pathname === "/health") {
+    res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+    if (req.method === "HEAD") return res.end();
+    return res.end('{"ok":true}');
+  }
+
+  // Dependency status
   if (req.method === "GET" && pathname === "/api/status") {
     return sendJson(res, 200, {
       ok: true,
       ytDlp: checkDependency("yt-dlp", "--version"),
       ffmpeg: checkDependency("ffmpeg", "-version"),
+      activeDownloads,
     });
   }
 
   // Prepare download (video -> mp4, audio -> mp3)
   if (req.method === "POST" && pathname === "/api/download") {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(ip)) {
+      return sendJson(res, 429, {
+        error: "Hiciste muchas descargas seguidas. Esperá un par de minutos.",
+      });
+    }
+
+    if (activeDownloads >= MAX_CONCURRENT) {
+      return sendJson(res, 503, {
+        error: "El servidor está ocupado con otras descargas. Probá en unos segundos.",
+      });
+    }
+
     let body;
     try {
       body = await readJsonBody(req);
@@ -405,6 +524,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 400, { error: check.error });
     }
 
+    activeDownloads += 1;
     try {
       const result = await runDownload({ url: check.url, type });
       const id = crypto.randomUUID();
@@ -425,6 +545,8 @@ const server = http.createServer(async (req, res) => {
       });
     } catch (err) {
       return sendJson(res, 500, { error: err.message });
+    } finally {
+      activeDownloads = Math.max(0, activeDownloads - 1);
     }
   }
 
